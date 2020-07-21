@@ -8,7 +8,6 @@ static const char JUNK[]="Copyright 2020 Mersenne Research, Inc. All rights rese
 
 #include "inttypes.h"
 #include "fcntl.h"
-#include "io.h"
 #include "malloc.h"
 #include "stdlib.h"
 #include "stdio.h"
@@ -16,8 +15,8 @@ static const char JUNK[]="Copyright 2020 Mersenne Research, Inc. All rights rese
 #include "curl.h"
 #include "common.h"
 #include "md5.c"
-#include "cjson.h"
-#include "cjson.c"
+#include "cJSON.h"
+#include "cJSON.c"
 
 /* This callback routine assembles the server's response to our proof_get_data request */
 
@@ -138,7 +137,7 @@ int main (int argc, char** argv)
 	int	version, power, prp_base, hashlen;
 	char	number[30];
 	char	fileMD5[33];
-	uint64_t filesize, offset;
+	uint64_t filesize;
 	char	*filename, *user_id;
 
 // Parse command line
@@ -185,7 +184,7 @@ int main (int argc, char** argv)
 	fseek (fd, 0, SEEK_SET);
 	printf ("Filesize of %s is %" PRIu64 "\n", filename, filesize);
 
-	// CURL Code to start upload
+// CURL Code to start upload
 
 	CURL	*curl;
 	CURLcode res;
@@ -243,47 +242,65 @@ int main (int argc, char** argv)
 
 /* Parse the response */
 
-	char	*p;
+	cJSON *json = cJSON_Parse(buf);
+	cJSON *item;
 	char	base_url[512], chunkMD5[33], *chunk;
+	uint64_t chunk_start, chunk_end;
 
-	p = strstr (buf, "URLToUse");
-	if (p == NULL) {
+	if (debug) {
+		char *string = cJSON_Print(json);
+		printf ("\nJSON:\n%s", string);
+		free (string);
+	}
+
+
+//BUG - look for error codes too.
+
+	item = cJSON_GetObjectItem(json, "URLToUse");
+	if (item == NULL) {
 		printf ("Server response missing URLToUse: %s\n", buf);
 		goto exit;
 	}
-	if (sscanf (p, "URLToUse=%511s\n", base_url) != 1) {
-		printf ("Error parsing URLToUse: %s\n", buf);
+	strcpy (base_url, cJSON_GetStringValue(item));
+
+	item = cJSON_GetObjectItem(json, "need");
+	if (item == NULL) {
+		printf ("Server response missing need list: %s\n", buf);
 		goto exit;
 	}
-	p = strstr (buf, "BytesAlreadyReceived");
-	if (p == NULL) {
-		printf ("Server response missing BytesAlreadyReceived: %s\n", buf);
+	item = cJSON_GetArrayItem(item, 0);
+	if (sscanf (item->string, "%" PRIu64, &chunk_start) != 1) {
+		printf ("Error parsing first need list entry: %s\n", buf);
 		goto exit;
 	}
-	if (sscanf (p, "BytesAlreadyReceived=%" PRIu64 "\n", &offset) != 1) {
-		printf ("Error parsing BytesAlreadyReceived: %s\n", buf);
+	chunk_end = (uint64_t) cJSON_GetNumberValue(item);
+	if (chunk_start > chunk_end || chunk_end >= filesize) {
+		printf ("Need list entry bad: %s\n", buf);
 		goto exit;
 	}
+
+	cJSON_Delete (json);
 
 /* Send the file 1MB at a time */
 
 	chunk = (char *) malloc (5 * 1024 * 1024);
 
-	while (offset < filesize) {
-
+	for ( ; ; ) {
 		int	datasize;
 
-		fseek (fd, offset, SEEK_SET);
-		datasize = fread (chunk, 1, 5 * 1024 * 1024, fd);
+		fseek (fd, chunk_start, SEEK_SET);
+		datasize = chunk_end - chunk_start + 1;
+		if (datasize > 5 * 1024 * 1024) datasize = 5 * 1024 * 1024;
+		datasize = fread (chunk, 1, datasize, fd);
 
-		if (datasize < 0) {
+		if (datasize <= 0) {
 			printf ("Error reading proof file\n");
 			goto exit;
 		}
-		
+
 		md5_raw_input (chunkMD5, chunk, datasize);
 
-		sprintf (url, "%s&FileMD5=%s&DataOffset=%" PRIu64 "&DataSize=%d&DataMD5=%s", base_url, fileMD5, offset, datasize, chunkMD5);
+		sprintf (url, "%s&FileMD5=%s&DataOffset=%" PRIu64 "&DataSize=%d&DataMD5=%s", base_url, fileMD5, chunk_start, datasize, chunkMD5);
 		curl_easy_setopt (curl, CURLOPT_URL, url);
 		curl_easy_setopt (curl, CURLOPT_SSL_VERIFYPEER, FALSE);
 		if (debug) printf ("URL: %s\n", url);
@@ -298,7 +315,7 @@ int main (int argc, char** argv)
 		curl_easy_setopt (curl, CURLOPT_MIMEPOST, mime);
 
 //BUG - Use CURLOPT_MAX_SEND_SPEED_LARGE ???
-		
+
 /* Setup function to receive the response */
 
 		buf[0] = 0;
@@ -331,49 +348,59 @@ int main (int argc, char** argv)
 		}
 
 // Cleanup
-		
+
 		curl_mime_free (mime);
-		
+
 /* Parse the response */
 
-		cJSON *json = cJSON_Parse(buf);
+		json = cJSON_Parse(buf);
+		if (debug) {
+			char *string = cJSON_Print(json);
+			printf ("\nJSON:\n%s", string);
+			free (string);
+		}
 
-		char *string = cJSON_Print(json);
-		printf ("\nJSON:\n%s", string);
-		free (string);
+// BUG - check for errors
+
+		item = cJSON_GetObjectItem(json, "FileUploaded");
+		if (item != NULL) {
+			printf ("Success!\n", buf);		// File is uploaded
+			break;
+		}
+
+		item = cJSON_GetObjectItem(json, "need");
+		if (item == NULL) {
+			printf ("No entries in need list\n", buf);
+			goto exit;
+		}
+		item = cJSON_GetArrayItem(item, 0);
+		{
+			uint64_t new_chunk_start;
+			if (sscanf (item->string, "%" PRIu64, &new_chunk_start) != 1) {
+				printf ("Error parsing first need list entry: %s\n", buf);
+				goto exit;
+			}
+			if (new_chunk_start <= chunk_start) {
+				printf ("Sending data did not advance need list: %s\n", buf);
+				goto exit;
+			}
+			chunk_start = new_chunk_start;
+		}
+		chunk_end = (uint64_t) cJSON_GetNumberValue(item);
+		if (chunk_start > chunk_end || chunk_end >= filesize) {
+			printf ("Need list entry bad: %s\n", buf);
+			goto exit;
+		}
 
 		cJSON_Delete (json);
-
-//	char	*p;
-//
-//	p = strstr (buf, "err");
-//	if (p != NULL) {
-//		printf ("err: %s\n", buf);
-//	}
-//	p = strstr (buf, "BytesRemaining");
-//	if (p == NULL) {
-//		printf ("Server response missing BytesRemaining: %s\n", buf);
-//		goto exit;
-//	}
-//	if (sscanf (p, "BytesRemaining=%" PRIu64 "\n", &offset) != 1) {
-//		printf ("Error parsing BytesAlreadyReceived: %s\n", buf);
-//		goto exit;
-//	}
-
-/* Move file pointer along */
-
-		offset += datasize;
 	}
 
 /* Cleanup */
 
 	curl_easy_cleanup (curl);
 
-/* Now loop sending chunks of the proof file */
-
 // End program
 
-	printf ("Verification cost %d squarings\n", (int) (0));
 	return (0);
 
 noarg:	printf ("Proof file name not given\n");
