@@ -281,6 +281,10 @@ int main (int argc, char** argv)
 
 	cJSON_Delete (json);
 
+	if (chunk_start) {
+		printf ("Resuming from offset %" PRIu64 "\n", chunk_start);
+	}
+
 /* Send the file 1MB at a time */
 
 	chunk = (char *) malloc (5 * 1024 * 1024);
@@ -364,13 +368,13 @@ int main (int argc, char** argv)
 
 		item = cJSON_GetObjectItem(json, "FileUploaded");
 		if (item != NULL) {
-			printf ("Success!\n", buf);		// File is uploaded
+			printf ("Success!\n");		// File is uploaded
 			break;
 		}
 
 		item = cJSON_GetObjectItem(json, "need");
 		if (item == NULL) {
-			printf ("No entries in need list\n", buf);
+			printf ("No entries in need list: %s\n", buf);
 			goto exit;
 		}
 		item = cJSON_GetArrayItem(item, 0);
