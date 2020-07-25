@@ -122,7 +122,7 @@ int curl_trace_upload (
 		buf[len + size + 1] = 0;
 	} else
 		buf[len + size] = 0;
-	printf (buf);
+	printf ("%s", buf);
 
 	return 0;
 }
@@ -302,7 +302,7 @@ int main (int argc, char** argv)
 			goto exit;
 		}
 
-		md5_raw_input (chunkMD5, chunk, datasize);
+		md5_raw_input (chunkMD5, (unsigned char *) chunk, datasize);
 
 		sprintf (url, "%s&FileMD5=%s&DataOffset=%" PRIu64 "&DataSize=%d&DataMD5=%s", base_url, fileMD5, chunk_start, datasize, chunkMD5);
 		curl_easy_setopt (curl, CURLOPT_URL, url);
