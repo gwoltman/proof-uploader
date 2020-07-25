@@ -8,7 +8,6 @@ static const char JUNK[]="Copyright 2020 Mersenne Research, Inc. All rights rese
 
 #include "inttypes.h"
 #include "fcntl.h"
-#include "malloc.h"
 #include "stdlib.h"
 #include "stdio.h"
 #include "memory.h"
@@ -17,6 +16,24 @@ static const char JUNK[]="Copyright 2020 Mersenne Research, Inc. All rights rese
 #include "md5.c"
 #include "cJSON.h"
 #include "cJSON.c"
+
+// Sleep function
+
+#ifdef _WIN32
+    #include <windows.h>
+
+    void my_sleep(unsigned milliseconds)
+    {
+        Sleep(milliseconds);
+    }
+#else
+    #include <unistd.h>
+
+    void my_sleep(unsigned milliseconds)
+    {
+        usleep(milliseconds * 1000); // takes microseconds
+    }
+#endif
 
 /* This callback routine assembles the server's response to our proof_get_data request */
 
@@ -139,12 +156,39 @@ int main (int argc, char** argv)
 	char	fileMD5[33];
 	uint64_t filesize;
 	char	*filename, *user_id;
+	size_t	max_chunk_size = 5;
+	int	bandwidth_rate_limit = 0;
+	int	sleep_seconds = 0;
+
+// Get optional max_chunk_size (default 5MB), bandwidth rate limit (default no limit), and sleep between chunks amount (default 0 seconds).
+
+	if (argc >= 4) max_chunk_size = atoi (argv[3]);
+	if (max_chunk_size <= 0) max_chunk_size = 1;
+	if (max_chunk_size >= 8) max_chunk_size = 8;		// Primenet maxes out POST data at 8MB
+	max_chunk_size <<= 20;
+
+	if (argc >= 5) bandwidth_rate_limit = atoi (argv[4]);	// Rate limit is in Mbps
+	if (bandwidth_rate_limit <= 0) bandwidth_rate_limit = 0;
+	if (bandwidth_rate_limit > 10000) bandwidth_rate_limit = 10000;	// Max out at 10Gbps
+
+	if (argc >= 6) sleep_seconds = atoi (argv[5]);
+	if (sleep_seconds <= 0) sleep_seconds = 0;
+	if (sleep_seconds > 300) sleep_seconds = 300;
 
 // Parse command line
 
 	if (argc <= 2) goto noarg;
 	user_id = argv[1];
 	filename = argv[2];
+
+// Check for access to input file
+
+	fd = fopen (filename, "rb");
+	if (fd == NULL) {
+		printf ("Cannot open input file %s\n", filename);
+		goto end;
+	}
+	fclose (fd);
 
 // Compute the MD5 of the proof file
 
@@ -285,16 +329,16 @@ int main (int argc, char** argv)
 		printf ("Resuming from offset %" PRIu64 "\n", chunk_start);
 	}
 
-/* Send the file 1MB at a time */
+/* Send the file one chunk at a time */
 
-	chunk = (char *) malloc (5 * 1024 * 1024);
+	chunk = (char *) malloc (max_chunk_size);
 
 	for ( ; ; ) {
 		int	datasize;
 
 		fseek (fd, chunk_start, SEEK_SET);
 		datasize = chunk_end - chunk_start + 1;
-		if (datasize > 5 * 1024 * 1024) datasize = 5 * 1024 * 1024;
+		if (datasize > max_chunk_size) datasize = max_chunk_size;
 		datasize = fread (chunk, 1, datasize, fd);
 
 		if (datasize <= 0) {
@@ -318,7 +362,8 @@ int main (int argc, char** argv)
 		curl_mime_data (part, chunk, datasize);
 		curl_easy_setopt (curl, CURLOPT_MIMEPOST, mime);
 
-//BUG - Use CURLOPT_MAX_SEND_SPEED_LARGE ???
+		if (bandwidth_rate_limit)	// Convert from Mbps to bytes-per-second
+			curl_easy_setopt (curl, CURLOPT_MAX_SEND_SPEED_LARGE, (curl_off_t) (((uint64_t) bandwidth_rate_limit) << 17));
 
 /* Setup function to receive the response */
 
@@ -397,6 +442,10 @@ int main (int argc, char** argv)
 		}
 
 		cJSON_Delete (json);
+
+// Sleep before getting next chunk
+
+		if (sleep_seconds) my_sleep (sleep_seconds * 1000);
 	}
 
 /* Cleanup */
