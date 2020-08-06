@@ -192,7 +192,7 @@ int main (int argc, char** argv)
 
 // Compute the MD5 of the proof file
 
-	md5_file (fileMD5, filename);
+	md5_hexdigest_file (fileMD5, filename);
 	printf ("MD5 of %s is %s\n", filename, fileMD5);
 
 // Open the PRP proof file, parse the header to get the exponent
@@ -346,7 +346,7 @@ int main (int argc, char** argv)
 			goto exit;
 		}
 
-		md5_raw_input (chunkMD5, (unsigned char *) chunk, datasize);
+		md5_hexdigest_buffer (chunkMD5, chunk, datasize);
 
 		sprintf (url, "%s&FileMD5=%s&DataOffset=%" PRIu64 "&DataSize=%d&DataMD5=%s", base_url, fileMD5, chunk_start, datasize, chunkMD5);
 		curl_easy_setopt (curl, CURLOPT_URL, url);
