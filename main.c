@@ -151,7 +151,7 @@ int main (int argc, char** argv)
 {
 	FILE	*fd;
 	int	exponent, i, retcode;
-	int	version, power, prp_base, hashlen;
+	int	version, power, power_mult, prp_base, hashlen;
 	char	number[30];
 	char	fileMD5[33];
 	uint64_t filesize;
@@ -200,7 +200,7 @@ int main (int argc, char** argv)
 	fd = fopen (filename, "rb");
 
 	fscanf (fd, "PRP PROOF\n");
-	if (fscanf (fd, "VERSION=%d\n", &version) != 1 || version != 1) {
+	if (fscanf (fd, "VERSION=%d\n", &version) != 1 || (version != 1 && version != 2)) {
 		printf ("Error getting version number from proof header\n");
 		goto end;
 	}
@@ -212,6 +212,7 @@ int main (int argc, char** argv)
 		printf ("Error getting power from proof header\n");
 		goto end;
 	}
+	if (fscanf (fd, "x%d\n", &power_mult) != 1) power_mult = 1;		// Power multiplier is an optional prime95-only feature
 	if (fscanf (fd, "BASE=%d\n", &prp_base) != 1) prp_base = 3;		// BASE is an optional prime95-only construct
 	if (fscanf (fd, "NUMBER=%29s\n", number) != 1 || number[0] != 'M') {
 		printf ("Error getting number from proof header\n");
